@@ -50,6 +50,7 @@ SLIPPAGE_BPS = 500      # generous bound; pool depth makes impact tiny
 MIN_NOTIONAL = 1_000_000  # one USDC in quote units, the harness floor
 
 closes = {}
+last_bar_time = {}
 opened = False
 
 
@@ -153,18 +154,27 @@ def review_orders(state):
 def on_batch(state, batch):
     global opened
     for bar in batch["bars"]:
-        closes.setdefault(bar["symbol"], []).append(int(bar["c"]))
+        symbol = bar["symbol"]
+        # A repeated or out-of-order bar must not corrupt the history the
+        # scores are computed from; only strictly newer closes count.
+        if bar["t"] > last_bar_time.get(symbol, -1):
+            last_bar_time[symbol] = bar["t"]
+            closes.setdefault(symbol, []).append(int(bar["c"]))
     if state.warming_up:
         return []
     trading_seq = state.seq - state.warmup_bars
     if not opened:
         opened = True
-        return opening_orders(state)
-    if trading_seq < LOOKBACK:
+        orders = opening_orders(state)
+    elif trading_seq < LOOKBACK:
         return []
-    if (trading_seq - LOOKBACK) % REVIEW_EVERY != 0:
+    elif (trading_seq - LOOKBACK) % REVIEW_EVERY != 0:
         return []
-    return review_orders(state)
+    else:
+        orders = review_orders(state)
+    # Never hand the harness more orders than its per-bar cap allows;
+    # sells were built first, so truncation keeps the de-risking leg.
+    return orders[: state.hello["caps"]["max_orders_per_bar"]]
 
 
 if __name__ == "__main__":
